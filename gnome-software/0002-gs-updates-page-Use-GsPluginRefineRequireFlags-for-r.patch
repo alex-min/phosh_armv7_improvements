@@ -1,0 +1,150 @@
+From f539fed84d46afea02c7727c6a9efbb5140e1d80 Mon Sep 17 00:00:00 2001
+From: alexandre minette <contact@alex-min.fr>
+Date: Mon, 23 Nov 2026 09:38:51 +0100
+Subject: [PATCH 2/2] gs-updates-page: Use GsPluginRefineRequireFlags for
+ require_flags
+
+"refine-require-flags" is a flags property, so g_object_new() reads
+it as a guint, but gs_updates_page_load() passed a guint64 variable.
+Like the GsAppListFilterFlags problem, this shifts the following
+arguments on 32-bit ARM and crashes when the Updates page is loaded:
+
+  g_param_spec_pool_lookup (param_name=0x20084050)
+  g_object_new_valist ("is-for-update", ...)
+  gs_app_query_new ()
+  gs_updates_page_load ()
+
+Use the proper type for the variable, as gs-extras-page.c already does.
+
+gs-cmd keeps its guint64 field, since it uses G_MAXUINT64 to mark a
+parse error, so cast at the gs_app_query_new() calls there.
+---
+ lib/gs-cmd.c          | 22 +++++++++++-----------
+ src/gs-updates-page.c |  4 ++--
+ 2 files changed, 13 insertions(+), 13 deletions(-)
+
+diff --git a/lib/gs-cmd.c b/lib/gs-cmd.c
+index 859e46740..f4f341fe1 100644
+--- a/lib/gs-cmd.c
++++ b/lib/gs-cmd.c
+@@ -204,7 +204,7 @@ gs_cmd_install_remove_exec (GsCmdSelf *self, gboolean is_install, const gchar *n
+ 
+ 	/* do search */
+ 	query = gs_app_query_new ("keywords", keywords,
+-				  "refine-require-flags", self->require_flags,
++				  "refine-require-flags", (GsPluginRefineRequireFlags) self->require_flags,
+ 				  "max-results", self->max_results,
+ 				  "dedupe-flags", GS_APP_QUERY_DEDUPE_FLAGS_DEFAULT,
+ 				  "sort-func", gs_utils_app_sort_match_value,
+@@ -398,7 +398,7 @@ main (int argc, char **argv)
+ 			GsAppList *list;
+ 
+ 			query = gs_app_query_new ("is-installed", GS_APP_QUERY_TRISTATE_TRUE,
+-						  "refine-require-flags", self->require_flags,
++						  "refine-require-flags", (GsPluginRefineRequireFlags) self->require_flags,
+ 						  "max-results", self->max_results,
+ 						  "dedupe-flags", GS_APP_QUERY_DEDUPE_FLAGS_DEFAULT,
+ 						  "license-type", get_query_license_type (self),
+@@ -421,7 +421,7 @@ main (int argc, char **argv)
+ 			GsAppList *list;
+ 
+ 			query = gs_app_query_new ("keywords", keywords,
+-						  "refine-require-flags", self->require_flags,
++						  "refine-require-flags", (GsPluginRefineRequireFlags) self->require_flags,
+ 						  "max-results", self->max_results,
+ 						  "dedupe-flags", GS_APP_QUERY_DEDUPE_FLAGS_DEFAULT,
+ 						  "sort-func", gs_utils_app_sort_match_value,
+@@ -446,7 +446,7 @@ main (int argc, char **argv)
+ 			GsAppList *list;
+ 
+ 			query = gs_app_query_new ("alternate-of", app,
+-						  "refine-require-flags", self->require_flags,
++						  "refine-require-flags", (GsPluginRefineRequireFlags) self->require_flags,
+ 						  "max-results", self->max_results,
+ 						  "dedupe-flags", GS_APP_QUERY_DEDUPE_FLAGS_DEFAULT,
+ 						  "sort-func", gs_utils_app_sort_priority,
+@@ -547,7 +547,7 @@ main (int argc, char **argv)
+ 			GsAppList *list;
+ 
+ 			query = gs_app_query_new ("is-for-update", GS_APP_QUERY_TRISTATE_TRUE,
+-						  "refine-require-flags", self->require_flags,
++						  "refine-require-flags", (GsPluginRefineRequireFlags) self->require_flags,
+ 						  "max-results", self->max_results,
+ 						  NULL);
+ 			plugin_job = gs_plugin_job_list_apps_new (query, self->interactive ?
+@@ -587,7 +587,7 @@ main (int argc, char **argv)
+ 		GsAppList *list;
+ 
+ 		query = gs_app_query_new ("component-kinds", (AsComponentKind[]) { AS_COMPONENT_KIND_REPOSITORY, 0 },
+-					  "refine-require-flags", self->require_flags,
++					  "refine-require-flags", (GsPluginRefineRequireFlags) self->require_flags,
+ 					  "max-results", self->max_results,
+ 					  NULL);
+ 		plugin_job = gs_plugin_job_list_apps_new (query, self->interactive ? GS_PLUGIN_LIST_APPS_FLAGS_INTERACTIVE : GS_PLUGIN_LIST_APPS_FLAGS_NONE);
+@@ -606,7 +606,7 @@ main (int argc, char **argv)
+ 			GsAppList *list;
+ 
+ 			query = gs_app_query_new ("is-curated", GS_APP_QUERY_TRISTATE_TRUE,
+-						  "refine-require-flags", self->require_flags,
++						  "refine-require-flags", (GsPluginRefineRequireFlags) self->require_flags,
+ 						  "max-results", self->max_results,
+ 						  "sort-func", app_sort_kind_cb,
+ 						  "license-type", get_query_license_type (self),
+@@ -629,7 +629,7 @@ main (int argc, char **argv)
+ 			GsAppList *list;
+ 
+ 			query = gs_app_query_new ("is-featured", GS_APP_QUERY_TRISTATE_TRUE,
+-						  "refine-require-flags", self->require_flags,
++						  "refine-require-flags", (GsPluginRefineRequireFlags) self->require_flags,
+ 						  "max-results", self->max_results,
+ 						  "license-type", get_query_license_type (self),
+ 						  NULL);
+@@ -652,7 +652,7 @@ main (int argc, char **argv)
+ 			GsAppList *list;
+ 
+ 			query = gs_app_query_new ("deployment-featured", split,
+-						  "refine-require-flags", self->require_flags,
++						  "refine-require-flags", (GsPluginRefineRequireFlags) self->require_flags,
+ 						  "dedupe-flags", GS_APP_LIST_FILTER_FLAG_KEY_ID,
+ 						  "max-results", self->max_results,
+ 						  "license-type", get_query_license_type (self),
+@@ -681,7 +681,7 @@ main (int argc, char **argv)
+ 			now = g_date_time_new_now_local ();
+ 			released_since = g_date_time_add_seconds (now, -cache_age_secs);
+ 			query = gs_app_query_new ("released-since", released_since,
+-						  "refine-require-flags", self->require_flags,
++						  "refine-require-flags", (GsPluginRefineRequireFlags) self->require_flags,
+ 						  "dedupe-flags", GS_APP_LIST_FILTER_FLAG_KEY_ID,
+ 						  "max-results", self->max_results,
+ 						  "sort-func", app_sort_kind_cb,
+@@ -745,7 +745,7 @@ main (int argc, char **argv)
+ 			g_autoptr(GsAppQuery) query = NULL;
+ 
+ 			query = gs_app_query_new ("category", category,
+-						  "refine-require-flags", self->require_flags,
++						  "refine-require-flags", (GsPluginRefineRequireFlags) self->require_flags,
+ 						  "max-results", self->max_results,
+ 						  "sort-func", gs_utils_app_sort_name,
+ 						  "license-type", get_query_license_type (self),
+diff --git a/src/gs-updates-page.c b/src/gs-updates-page.c
+index e303a780f..9a49612d1 100644
+--- a/src/gs-updates-page.c
++++ b/src/gs-updates-page.c
+@@ -613,7 +613,7 @@ gs_updates_page_get_system_finished_cb (GObject *source_object,
+ 					GAsyncResult *res,
+ 					gpointer user_data)
+ {
+-	guint64 require_flags;
++	GsPluginRefineRequireFlags require_flags;
+ 	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (source_object);
+ 	GsUpdatesPage *self = user_data;
+ 	GsPageHelper *helper;
+@@ -647,7 +647,7 @@ gs_updates_page_get_system_finished_cb (GObject *source_object,
+ static void
+ gs_updates_page_load (GsUpdatesPage *self)
+ {
+-	guint64 require_flags;
++	GsPluginRefineRequireFlags require_flags;
+ 	g_autoptr(GsAppQuery) query = NULL;
+ 	g_autoptr(GsPluginJob) plugin_job = NULL;
+ 

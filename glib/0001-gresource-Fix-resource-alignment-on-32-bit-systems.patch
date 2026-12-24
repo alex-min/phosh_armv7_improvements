@@ -1,0 +1,114 @@
+From 46197ea7a79695f5a5a01ab7d96c0878c7a270bd Mon Sep 17 00:00:00 2001
+From: alexandre minette <contact@alex-min.fr>
+Date: Thu, 26 Nov 2026 09:11:58 +0100
+Subject: [PATCH] gresource: Fix resource alignment on 32-bit systems
+
+Opening the Phrosh file chooser in a Phosh session failed on ARMv7.
+The resource buffer was 4-byte aligned, which passed the pointer alignment
+check but did not meet the 8-byte alignment required by GVariant.
+
+GVariant copied the data to align it. do_lookup() then returned a pointer
+into that copy after releasing the variants that owned it.
+
+Require 8-byte alignment before creating the GVDB table, and test each
+buffer offset from 0 to 7.
+
+Tested on a Galaxy S4 running postmarketOS with stock Phrosh: the chooser
+works with this fix and fails again after restoring stock GLib 2.90.1.
+---
+ gio/gresource.c       | 12 ++++++++----
+ gio/tests/resources.c | 45 +++++++++++++++++++++++++------------------
+ 2 files changed, 34 insertions(+), 23 deletions(-)
+
+diff --git a/gio/gresource.c b/gio/gresource.c
+index dae571544..b0e4fc16c 100644
+--- a/gio/gresource.c
++++ b/gio/gresource.c
+@@ -606,9 +606,8 @@ g_resource_error_from_gvdb_table_error (GError **g_resource_error,
+  * If you want to use this resource in the global resource namespace you need
+  * to register it with [func@Gio.resources_register].
+  *
+- * Note: @data must be backed by memory that is at least pointer aligned.
+- * Otherwise this function will internally create a copy of the memory since
+- * GLib 2.56, or in older versions fail and exit the process.
++ * Resource data is internally required to be aligned to 8 bytes. If @data
++ * does not meet this requirement, this function will create an aligned copy.
+  *
+  * If @data is empty or corrupt, %G_RESOURCE_ERROR_INTERNAL will be returned.
+  *
+@@ -624,7 +623,12 @@ g_resource_new_from_data (GBytes  *data,
+   gboolean unref_data = FALSE;
+   GError *local_error = NULL;
+ 
+-  if (((guintptr) g_bytes_get_data (data, NULL)) % sizeof (gpointer) != 0)
++  /* GVDB values are GVariants and need 8-byte alignment, even on 32-bit
++   * platforms. Otherwise GVariant makes a temporary aligned copy during
++   * lookup, and do_lookup() returns a pointer into that copy after releasing
++   * the variant which owns it.
++   */
++  if (((guintptr) g_bytes_get_data (data, NULL)) % 8 != 0)
+     {
+       data = g_bytes_new (g_bytes_get_data (data, NULL),
+                           g_bytes_get_size (data));
+diff --git a/gio/tests/resources.c b/gio/tests/resources.c
+index f1ac0da93..fcdd0b282 100644
+--- a/gio/tests/resources.c
++++ b/gio/tests/resources.c
+@@ -336,31 +336,38 @@ test_resource_data (void)
+ static void
+ test_resource_data_unaligned (void)
+ {
+-  GResource *resource;
+   GError *error = NULL;
+-  gboolean loaded_file;
+-  char *content, *content_copy;
++  char *content;
+   gsize content_size;
+-  GBytes *data;
++  gsize offset;
+ 
+-  loaded_file = g_file_get_contents (g_test_get_filename (G_TEST_BUILT, "test.gresource", NULL),
+-                                     &content, &content_size, NULL);
+-  g_assert_true (loaded_file);
+-
+-  content_copy = g_new (char, content_size + 1);
+-  memcpy (content_copy + 1, content, content_size);
+-
+-  data = g_bytes_new_with_free_func (content_copy + 1, content_size,
+-                                     (GDestroyNotify) g_free, content_copy);
+-  g_free (content);
+-  resource = g_resource_new_from_data (data, &error);
+-  g_bytes_unref (data);
+-  g_assert_nonnull (resource);
++  g_assert_true (g_file_get_contents (g_test_get_filename (G_TEST_BUILT, "test.gresource", NULL),
++                                      &content, &content_size, &error));
+   g_assert_no_error (error);
+ 
+-  test_resource (resource);
++  /* In particular, offset 4 is pointer-aligned on 32-bit platforms but
++   * requires a copy for the 8-byte-aligned GVariant values inside GVDB.
++   */
++  for (offset = 0; offset < 8; offset++)
++    {
++      char *allocation = g_malloc (content_size + 15);
++      char *aligned = (char *) (((guintptr) allocation + 7) & ~(guintptr) 7);
++      GBytes *data;
++      GResource *resource;
++
++      memcpy (aligned + offset, content, content_size);
++      data = g_bytes_new_with_free_func (aligned + offset, content_size,
++                                         g_free, allocation);
++      resource = g_resource_new_from_data (data, &error);
++      g_bytes_unref (data);
++      g_assert_no_error (error);
++      g_assert_nonnull (resource);
+ 
+-  g_resource_unref (resource);
++      test_resource (resource);
++      g_resource_unref (resource);
++    }
++
++  g_free (content);
+ }
+ 
+ /* Test error handling for corrupt GResource files (specifically, a corrupt
