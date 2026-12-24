@@ -21,3 +21,27 @@ export. No signing key is distributed with this bundle.
 
 The main Mesa APK also reports libarchive libraries and command provides in
 its metadata. Review this existing package content before wider distribution.
+
+## glib 2.90.1-r6
+
+Packaging commit: `896a72dc445185c1117b693b3f23cc4ed9b2a2f9` in local pmaports.
+Included packages: glib, glib-dev, glib-dbg, glib-doc, glib-static, glib-lang, glib-bash-completion.
+
+## gnome-software 51.1-r6
+
+Packaging commit: `3f66c71325c465265109e27ea15a44af798666f8` in local pmaports.
+Included packages: gnome-software, gnome-software-lib, gnome-software-plugin-flatpak, gnome-software-lang, gnome-software-dbg.
+
+GLib uses the local source snapshot at `46197ea7a`, including its pinned GVDB
+submodule. Its package label is 2.90.1 although the source is a development
+checkout. All subpackages handled by the GLib reinstall script are included;
+that script installs optional subpackages only when already present on the phone.
+
+GNOME Software uses upstream 51.1 plus the final diff at `813be9e1a`, which
+contains the two exported ARMv7 fixes after rendering experiments were reverted.
+Its five APKs match the reinstall script's fixed install list.
+
+Both sets were copied from the user's completed builds without rebuilding or
+installing during export. Package names and versions were checked against each
+APK's metadata; architectures are ARMv7 or noarch for architecture-independent
+subpackages. SHA256SUMS covers the complete shared folder.

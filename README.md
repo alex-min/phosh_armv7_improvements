@@ -25,8 +25,9 @@ git am ../phosh_armv7_improvements/gnome-software/*.patch
 
 ## Binary packages
 
-Mesa 26.1.1-r247 APKs are available in `apks/`, including all eight packages
-installed by the local reinstall script. GLib and GNOME Software APKs are pending.
+Mesa 26.1.1-r247, GLib 2.90.1-r6 and GNOME Software 51.1-r6 APKs are
+available together in `apks/`, with the subpackages handled by their reinstall
+scripts. The bundle includes development, debug and other optional GLib packages.
 See [bundle details](apks/BUILD.md) for the source and packaging information.
 
 The layout for a binary release is:
