@@ -8,6 +8,7 @@ postmarketOS on a Samsung Galaxy S4 (jflte).
 | [GLib](glib/) | Fix GResource alignment and a dangling resource pointer on 32-bit systems | Commit recorded in `glib/BASE` (development branch after 2.91.0) |
 | [GNOME Software](gnome-software/) | Fix startup and Updates page crashes caused by 64-bit values passed to GObject flags properties | 51.1 |
 | [Mesa](mesa/) | Fix oversized buffer uploads with the freedreno generic blitter (a320 rendering corruption) | Commit recorded in `mesa/BASE` |
+| [Phosh Tour](phosh-tour/) | Cache page images as textures to improve swiping on slower devices | Commit recorded in `phosh-tour/BASE` |
 
 Each package directory contains numbered patches generated with `git format-patch`
 and a `BASE` file with the eupstream commit they apply to. 
@@ -25,7 +26,8 @@ git am ../phosh_armv7_improvements/gnome-software/*.patch
 
 ## Binary packages
 
-Mesa 26.1.1-r247, GLib 2.90.1-r6 and GNOME Software 51.1-r6 APKs are
+Mesa 26.1.1-r247, GLib 2.90.1-r6, GNOME Software 51.1-r6 and
+Phosh Tour 0.59.0-r6 APKs are
 available together in `apks/`, with the subpackages handled by their reinstall
 scripts. The bundle includes development, debug and other optional GLib packages.
 See [bundle details](apks/BUILD.md) for the source and packaging information.

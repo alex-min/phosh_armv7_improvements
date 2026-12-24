@@ -1,0 +1,397 @@
+From 3ae867f3f81becd061aaec2604c8ab07fd9da9a4 Mon Sep 17 00:00:00 2001
+From: alexandre minette <contact@alex-min.fr>
+Date: Mon, 30 Nov 2026 14:16:59 +0100
+Subject: [PATCH] pt-page: Cache page images as textures
+
+GTK draws SVGs as vectors, which makes swiping through the pages
+slow on weaker devices.
+Drawing each image into a texture once and reusing it.
+
+Tested on the Samsung Galaxy S4, codename jflte.
+
+Signed-off-by: Alexandre MINETTE <contact@alex-min.fr>
+---
+ meson.build               |   1 +
+ src/meson.build           |   4 +-
+ src/pt-page.c             |  23 +++-
+ src/pt-raster-paintable.c | 265 ++++++++++++++++++++++++++++++++++++++
+ src/pt-raster-paintable.h |  20 +++
+ 5 files changed, 309 insertions(+), 4 deletions(-)
+ create mode 100644 src/pt-raster-paintable.c
+ create mode 100644 src/pt-raster-paintable.h
+
+diff --git a/meson.build b/meson.build
+index d8edb17..8863d2c 100644
+--- a/meson.build
++++ b/meson.build
+@@ -39,6 +39,7 @@ i18n = import('i18n')
+ gnome = import('gnome')
+ 
+ cc = meson.get_compiler('c')
++libm_dep = cc.find_library('m', required: false)
+ global_c_args = []
+ test_c_args = [
+   '-Wcast-align',
+diff --git a/src/meson.build b/src/meson.build
+index 9e0bd31..1064903 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -15,9 +15,11 @@ phosh_tour_sources = [
+   'pt-hw-page.c',
+   'pt-distro-page.c',
+   'pt-distro-page.h',
++  'pt-raster-paintable.c',
++  'pt-raster-paintable.h',
+ ]
+ 
+-phosh_tour_deps = [gio_dep, glib_dep, gmobile_dep, gtk_dep, adwaita_dep]
++phosh_tour_deps = [gio_dep, glib_dep, gmobile_dep, gtk_dep, adwaita_dep, libm_dep]
+ 
+ gnome = import('gnome')
+ 
+diff --git a/src/pt-page.c b/src/pt-page.c
+index 5985050..9d5e6ee 100644
+--- a/src/pt-page.c
++++ b/src/pt-page.c
+@@ -11,6 +11,7 @@
+ 
+ #include "phosh-tour-config.h"
+ #include "pt-page.h"
++#include "pt-raster-paintable.h"
+ 
+ #include <adwaita.h>
+ #include <glib/gi18n.h>
+@@ -45,6 +46,20 @@ brand_string (GString *string)
+ }
+ 
+ 
++static void
++cache_picture_paintable (GtkPicture *picture)
++{
++  GdkPaintable *source = gtk_picture_get_paintable (picture);
++  g_autoptr (GdkPaintable) cached = NULL;
++
++  if (source == NULL)
++    return;
++
++  cached = pt_raster_paintable_new (source, GTK_WIDGET (picture));
++  gtk_picture_set_paintable (picture, cached);
++}
++
++
+ static void
+ pt_page_set_property (GObject      *object,
+                       guint         property_id,
+@@ -213,10 +228,12 @@ pt_page_set_image_uri (PtPage *self, const char *uri)
+   g_free (priv->image_uri);
+   priv->image_uri = g_strdup (uri);
+ 
+-  if (priv->image_uri)
+-    gtk_picture_set_resource (priv->image, &uri[strlen("resource://")]);
+-  else
++  if (priv->image_uri) {
++    gtk_picture_set_resource (priv->image, &uri[strlen ("resource://")]);
++    cache_picture_paintable (priv->image);
++  } else {
+     gtk_picture_set_paintable (priv->image, GDK_PAINTABLE (texture));
++  }
+ }
+ 
+ 
+diff --git a/src/pt-raster-paintable.c b/src/pt-raster-paintable.c
+new file mode 100644
+index 0000000..c93666a
+--- /dev/null
++++ b/src/pt-raster-paintable.c
+@@ -0,0 +1,265 @@
++/*
++ * Copyright (C) 2026 The Phosh Developers
++ *
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ *
++ * Author: alexandre minette <contact@alex-min.fr>
++ */
++
++#define G_LOG_DOMAIN "pt-raster-paintable"
++
++#include "phosh-tour-config.h"
++#include "pt-raster-paintable.h"
++
++#include <math.h>
++
++enum {
++  PROP_0,
++  PROP_SOURCE,
++  PROP_WIDGET,
++  PROP_LAST_PROP
++};
++static GParamSpec *props[PROP_LAST_PROP];
++
++/**
++ * PtRasterPaintable:
++ *
++ * Renders another paintable into a texture for quicker rendering
++ */
++struct _PtRasterPaintable {
++  GObject       parent_instance;
++
++  GdkPaintable *source;
++  GtkWidget    *widget;
++  GdkTexture   *texture;
++};
++
++static void pt_raster_paintable_iface_init (GdkPaintableInterface *iface);
++
++G_DEFINE_TYPE_WITH_CODE (PtRasterPaintable, pt_raster_paintable, G_TYPE_OBJECT,
++                         G_IMPLEMENT_INTERFACE (GDK_TYPE_PAINTABLE,
++                                                pt_raster_paintable_iface_init));
++
++
++static GdkTexture *
++render_texture (PtRasterPaintable *self,
++                GskRenderer       *renderer,
++                double             width,
++                double             height,
++                int                tex_width,
++                int                tex_height)
++{
++  g_autoptr (GtkSnapshot) snapshot = gtk_snapshot_new ();
++  g_autoptr (GskRenderNode) node = NULL;
++
++  gtk_snapshot_scale (snapshot, tex_width / width, tex_height / height);
++  gdk_paintable_snapshot (self->source, snapshot, width, height);
++
++  node = gtk_snapshot_free_to_node (g_steal_pointer (&snapshot));
++  if (node == NULL)
++    return NULL;
++
++  return gsk_renderer_render_texture (renderer,
++                                      node,
++                                      &GRAPHENE_RECT_INIT (0, 0, tex_width, tex_height));
++}
++
++
++static void
++pt_raster_paintable_snapshot (GdkPaintable *paintable,
++                              GdkSnapshot  *snapshot,
++                              double        width,
++                              double        height)
++{
++  PtRasterPaintable *self = PT_RASTER_PAINTABLE (paintable);
++  GtkNative *native = NULL;
++  GskRenderer *renderer = NULL;
++  int tex_width, tex_height;
++  double scale;
++
++  if (self->widget)
++    native = gtk_widget_get_native (self->widget);
++
++  if (native)
++    renderer = gtk_native_get_renderer (native);
++
++  if (renderer == NULL) {
++    gdk_paintable_snapshot (self->source, snapshot, width, height);
++    return;
++  }
++
++  scale = gdk_surface_get_scale (gtk_native_get_surface (native));
++  tex_width = ceil (width * scale);
++  tex_height = ceil (height * scale);
++
++  if (self->texture == NULL ||
++      gdk_texture_get_width (self->texture) != tex_width ||
++      gdk_texture_get_height (self->texture) != tex_height) {
++    g_clear_object (&self->texture);
++    self->texture = render_texture (self, renderer, width, height, tex_width, tex_height);
++  }
++
++  if (self->texture == NULL) {
++    gdk_paintable_snapshot (self->source, snapshot, width, height);
++    return;
++  }
++
++  gtk_snapshot_append_texture (GTK_SNAPSHOT (snapshot),
++                               self->texture,
++                               &GRAPHENE_RECT_INIT (0, 0, width, height));
++}
++
++
++static int
++pt_raster_paintable_get_intrinsic_width (GdkPaintable *paintable)
++{
++  return gdk_paintable_get_intrinsic_width (PT_RASTER_PAINTABLE (paintable)->source);
++}
++
++
++static int
++pt_raster_paintable_get_intrinsic_height (GdkPaintable *paintable)
++{
++  return gdk_paintable_get_intrinsic_height (PT_RASTER_PAINTABLE (paintable)->source);
++}
++
++
++static double
++pt_raster_paintable_get_intrinsic_aspect_ratio (GdkPaintable *paintable)
++{
++  return gdk_paintable_get_intrinsic_aspect_ratio (PT_RASTER_PAINTABLE (paintable)->source);
++}
++
++
++static void
++pt_raster_paintable_iface_init (GdkPaintableInterface *iface)
++{
++  iface->snapshot = pt_raster_paintable_snapshot;
++  iface->get_intrinsic_width = pt_raster_paintable_get_intrinsic_width;
++  iface->get_intrinsic_height = pt_raster_paintable_get_intrinsic_height;
++  iface->get_intrinsic_aspect_ratio = pt_raster_paintable_get_intrinsic_aspect_ratio;
++}
++
++
++static void
++on_source_contents_changed (PtRasterPaintable *self)
++{
++  g_clear_object (&self->texture);
++  gdk_paintable_invalidate_contents (GDK_PAINTABLE (self));
++}
++
++
++static void
++on_widget_realize (PtRasterPaintable *self)
++{
++  GdkSurface *surface = gtk_native_get_surface (gtk_widget_get_native (self->widget));
++
++  g_signal_connect_object (surface, "notify::scale",
++                           G_CALLBACK (gdk_paintable_invalidate_contents), self,
++                           G_CONNECT_SWAPPED);
++}
++
++
++static void
++on_widget_unrealize (PtRasterPaintable *self)
++{
++  GdkSurface *surface = gtk_native_get_surface (gtk_widget_get_native (self->widget));
++
++  g_signal_handlers_disconnect_by_func (surface, gdk_paintable_invalidate_contents, self);
++  g_clear_object (&self->texture);
++}
++
++
++static void
++pt_raster_paintable_set_property (GObject      *object,
++                                  guint         property_id,
++                                  const GValue *value,
++                                  GParamSpec   *pspec)
++{
++  PtRasterPaintable *self = PT_RASTER_PAINTABLE (object);
++
++  switch (property_id) {
++  case PROP_SOURCE:
++    self->source = g_value_dup_object (value);
++    break;
++  case PROP_WIDGET:
++    g_set_weak_pointer (&self->widget, g_value_get_object (value));
++    break;
++  default:
++    G_OBJECT_WARN_INVALID_PROPERTY_ID (object, property_id, pspec);
++    break;
++  }
++}
++
++
++static void
++pt_raster_paintable_constructed (GObject *object)
++{
++  PtRasterPaintable *self = PT_RASTER_PAINTABLE (object);
++
++  G_OBJECT_CLASS (pt_raster_paintable_parent_class)->constructed (object);
++
++  g_signal_connect_object (self->source, "invalidate-contents",
++                           G_CALLBACK (on_source_contents_changed), self, G_CONNECT_SWAPPED);
++  g_signal_connect_object (self->source, "invalidate-size",
++                           G_CALLBACK (gdk_paintable_invalidate_size), self, G_CONNECT_SWAPPED);
++
++  g_signal_connect_object (self->widget, "realize",
++                           G_CALLBACK (on_widget_realize), self, G_CONNECT_SWAPPED);
++  g_signal_connect_object (self->widget, "unrealize",
++                           G_CALLBACK (on_widget_unrealize), self, G_CONNECT_SWAPPED);
++  if (gtk_widget_get_realized (self->widget))
++    on_widget_realize (self);
++}
++
++
++static void
++pt_raster_paintable_dispose (GObject *object)
++{
++  PtRasterPaintable *self = PT_RASTER_PAINTABLE (object);
++
++  g_clear_weak_pointer (&self->widget);
++  g_clear_object (&self->texture);
++  g_clear_object (&self->source);
++
++  G_OBJECT_CLASS (pt_raster_paintable_parent_class)->dispose (object);
++}
++
++
++static void
++pt_raster_paintable_class_init (PtRasterPaintableClass *klass)
++{
++  GObjectClass *object_class = G_OBJECT_CLASS (klass);
++
++  object_class->set_property = pt_raster_paintable_set_property;
++  object_class->constructed = pt_raster_paintable_constructed;
++  object_class->dispose = pt_raster_paintable_dispose;
++
++  props[PROP_SOURCE] =
++    g_param_spec_object ("source", "", "",
++                         GDK_TYPE_PAINTABLE,
++                         G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY | G_PARAM_STATIC_STRINGS);
++
++  props[PROP_WIDGET] =
++    g_param_spec_object ("widget", "", "",
++                         GTK_TYPE_WIDGET,
++                         G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY | G_PARAM_STATIC_STRINGS);
++
++  g_object_class_install_properties (object_class, PROP_LAST_PROP, props);
++}
++
++
++static void
++pt_raster_paintable_init (PtRasterPaintable *self)
++{
++}
++
++
++GdkPaintable *
++pt_raster_paintable_new (GdkPaintable *source, GtkWidget *widget)
++{
++  return g_object_new (PT_TYPE_RASTER_PAINTABLE,
++                       "source", source,
++                       "widget", widget,
++                       NULL);
++}
+diff --git a/src/pt-raster-paintable.h b/src/pt-raster-paintable.h
+new file mode 100644
+index 0000000..43b499e
+--- /dev/null
++++ b/src/pt-raster-paintable.h
+@@ -0,0 +1,20 @@
++/*
++ * Copyright (C) 2026 The Phosh Developers
++ *
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ *
++ * Author: alexandre minette <contact@alex-min.fr>
++ */
++
++#pragma once
++
++#include <gtk/gtk.h>
++
++G_BEGIN_DECLS
++
++#define PT_TYPE_RASTER_PAINTABLE (pt_raster_paintable_get_type ())
++G_DECLARE_FINAL_TYPE (PtRasterPaintable, pt_raster_paintable, PT, RASTER_PAINTABLE, GObject)
++
++GdkPaintable    *pt_raster_paintable_new   (GdkPaintable *source, GtkWidget *widget);
++
++G_END_DECLS
