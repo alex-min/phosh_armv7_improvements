@@ -38,14 +38,19 @@ packages; binaries should only be added when their source and build can be trace
 The layout for a binary release is:
 
 ```text
-package-name/
+glib/
   BASE
   0001-description.patch
-  apks/
-    armv7/
-      package-name-version.apk
-      SHA256SUMS
-      BUILD.md
+gnome-software/
+  BASE
+  0001-description.patch
+  0002-description.patch
+apks/
+  glib-version.apk
+  gnome-software-version.apk
+  gnome-software-lib-version.apk
+  SHA256SUMS
+  BUILD.md
 ```
 
 `BUILD.md` must record the Alpine/postmarketOS branch, package versions and
@@ -54,19 +59,21 @@ key fingerprint, and what was tested. Include corresponding source and build
 recipes as required by upstream licenses, including any bundled subprojects.
 Publish matching runtime subpackages together. Generate `SHA256SUMS` from the
 finished APK files; checksums detect corruption but do not establish publisher trust.
-Large APK sets can be attached to tagged repository releases with the same metadata
-to keep Git history small.
+All ARMv7 runtime APKs go directly in the shared top-level `apks/` folder,
+including required matching runtime subpackages. Keep only one version of each
+package in that folder. Leave optional development, debug, documentation and
+static-library packages out of the bundle so installing everything stays useful
+for normal users.
 
-On a compatible ARMv7 installation, download the required matching runtime APKs
-and their metadata into an otherwise empty directory, then verify and install them:
+On a compatible ARMv7 installation, install the complete bundle from the repository
+root:
 
 ```sh
-sha256sum -c SHA256SUMS
-sudo apk add ./package-name-version.apk
+cd apks
+sha256sum -c SHA256SUMS && sudo apk add ./*.apk
 ```
 
-List every required local runtime APK in the same `apk add` command. Install the
-publisher's signing public key only after verifying its fingerprint through a
+Install the publisher's signing public key only after verifying its fingerprint through a
 trusted channel. For an unsigned local test package, `apk add --allow-untrusted`
 can be used explicitly after checking its provenance. A local APK folder is not an
 APK repository: it provides no package index or automatic updates. Normal system
