@@ -1,0 +1,220 @@
+# Contributor: David Heidelberg <david@ixit.cz>
+maintainer="team/alpine-desktop <achill@achill.org>"
+pkgname=mesa
+pkgver=26.1.1
+pkgrel=247
+pkgdesc="Mesa DRI OpenGL library"
+url="https://www.mesa3d.org"
+arch="all"
+license="MIT AND SGI-B-2.0 AND BSL-1.0"
+subpackages="
+	$pkgname-dbg
+	$pkgname-dev
+	$pkgname-dri-gallium:_gallium
+	$pkgname-egl
+	$pkgname-gl
+	$pkgname-gles
+	$pkgname-gbm
+	"
+_llvmver=22
+depends_dev="
+	libdrm-dev
+	libxdamage-dev
+	libxshmfence-dev
+	"
+makedepends="
+	$depends_dev
+	binutils
+	bison
+	elfutils-dev
+	eudev-dev
+	expat-dev
+	findutils
+	flex
+	gettext
+	libdisplay-info-dev
+	libtool
+	libx11-dev
+	libxfixes-dev
+	libxml2-dev
+	libxrandr-dev
+	libxxf86vm-dev
+	llvm$_llvmver-dev
+	meson
+	py3-cparser
+	py3-mako
+	py3-packaging
+	py3-ply
+	py3-yaml
+	python3
+	wayland-dev
+	wayland-protocols
+	xorgproto
+	zlib-dev
+	zstd-dev
+	"
+source="mesa-jflte.tar.gz"
+builddir="$srcdir/mesa-jflte"
+options="!check !strip" # TODO
+
+_dri_driverdir=/usr/lib/dri
+_gallium_drivers="freedreno,llvmpipe"
+_vulkan_drivers=""
+_vulkan_layers=""
+
+_rusticl=false
+_intel_rt=disabled
+case "$CARCH" in
+	x86_64) _intel_rt=enabled ;;
+esac
+
+case "$CARCH" in
+x86)
+	# lto fails on x86 only
+	# mostly:
+	# https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/21371
+	# https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/21180
+	_lto=false
+	;;
+*)
+	# ~5% smaller
+	# disable temporarily until resolved:
+	# https://gitlab.freedesktop.org/mesa/mesa/-/issues/11846
+	_lto=false
+	;;
+esac
+
+build() {
+	# the git tree's VERSION says e.g. 26.2.0-devel, which abuild rejects
+	# in pkgconfig files; stamp the package version instead
+	echo "$pkgver" > VERSION
+
+	# use -g1 to generate less debug info:
+	# 485 MiB -> ~80 MiB
+	export CFLAGS="$CFLAGS -O2 -g1"
+	export CXXFLAGS="$CXXFLAGS -O2 -g1"
+	export CPPFLAGS="$CPPFLAGS -O2 -g1"
+
+	case "$CARCH" in
+	armhf|armv7)
+		# gnu2 tlsdesc is broken in binutils, see
+		# https://gitlab.alpinelinux.org/alpine/aports/-/issues/14140
+		# and
+		# https://gitlab.freedesktop.org/mesa/mesa/-/issues/13236
+		export CFLAGS="$CFLAGS -mtls-dialect=gnu"
+		export CXXFLAGS="$CXXFLAGS -mtls-dialect=gnu"
+		;;
+	esac
+
+	PATH="$PATH:/usr/lib/llvm$_llvmver/bin" \
+	abuild-meson \
+		-Db_ndebug=true \
+		-Db_lto=$_lto \
+		-Dallow-kcmp=enabled \
+		-Dexpat=enabled \
+		-Dintel-rt=$_intel_rt \
+		-Dshader-cache=enabled \
+		-Dxlib-lease=enabled \
+		-Dxmlconfig=enabled \
+		-Dzstd=enabled \
+		-Dbackend_max_links=2 \
+		-Dbuild-tests="$(want_check && echo true || echo false)" \
+		-Ddri-drivers-path=$_dri_driverdir \
+		-Dgallium-drivers=$_gallium_drivers \
+		-Dvulkan-drivers=$_vulkan_drivers \
+		-Dvulkan-layers=$_vulkan_layers \
+		-Dfreedreno-kmds=msm,virtio \
+		-Dplatforms=x11,wayland \
+		-Dllvm=enabled \
+		-Dshared-llvm=enabled \
+		-Dgbm=enabled \
+		-Dglx=dri \
+		-Dopengl=true \
+		-Dgles1=enabled \
+		-Dgles2=enabled \
+		-Degl=enabled \
+		-Dgallium-extra-hud=true \
+		-Dgallium-rusticl=$_rusticl \
+		-Dgallium-va=disabled \
+		-Dvideo-codecs= \
+		. output
+
+	# Print config
+	meson configure --no-pager output
+
+	meson compile -C output
+}
+
+# Tests workarounds
+case "$CARCH" in
+armhf|armv7|riscv64|loongarch64|ppc64le)
+	# https://gitlab.alpinelinux.org/alpine/aports/-/issues/16525
+	_tests_opts="$_tests_opts --no-suite mesa:llvmpipe"
+	;;
+s390x|ppc64)
+	# https://gitlab.freedesktop.org/mesa/mesa/-/issues/9507
+	# mesa:amd / ac_surface_modifier_test timeouts (CI perf issue I assume)
+	_tests_opts="$_tests_opts --no-suite mesa:gallium --no-suite mesa:llvmpipe --no-suite mesa:amd"
+	;;
+esac
+
+check() {
+	LC_ALL=C.UTF=8 meson test --print-errorlogs $_tests_opts -C output
+}
+
+package() {
+	DESTDIR="$pkgdir" meson install --no-rebuild -C output
+}
+
+egl() {
+	pkgdesc="Mesa libEGL runtime libraries"
+	# gles is not directly needed but GTK+mesa throws errors when egl
+	# is installed without gles
+	# https://gitlab.alpinelinux.org/alpine/aports/-/issues/15510#note_531887
+	depends="mesa=$pkgver-r$pkgrel mesa-gles=$pkgver-r$pkgrel"
+
+	amove usr/lib/libEGL.so*
+}
+
+gl() {
+	pkgdesc="Mesa libGL runtime libraries"
+	depends="mesa=$pkgver-r$pkgrel"
+
+	amove usr/lib/libGL.so*
+}
+
+gles() {
+	pkgdesc="Mesa libGLESv2 runtime libraries"
+	depends="mesa=$pkgver-r$pkgrel"
+
+	amove usr/lib/libGLES*.so*
+}
+
+gbm() {
+	pkgdesc="Mesa gbm library"
+	depends="mesa=$pkgver-r$pkgrel"
+
+	amove usr/lib/libgbm.so.*
+}
+
+_mv_links() {
+	install -d "$subpkgdir"/$1
+	find -L "$pkgdir"/$1 -samefile "$pkgdir"/$1/$2 -print0 \
+		| xargs -0 -I{} mv {} "$subpkgdir"/$1/
+}
+
+# Mesa uses "megadrivers" where multiple drivers are linked into one shared
+# library. This library is then hard-linked to separate files (one for each driver).
+# Each subpackage contains one megadriver so that all the hard-links are preserved.
+
+_gallium() {
+	pkgdesc="Mesa gallium DRI drivers"
+	depends="mesa=$pkgver-r$pkgrel"
+
+	# libgallium_dri.so
+	_mv_links $_dri_driverdir swrast_dri.so
+}
+
+sha512sums="
+f07c70fc6a6f6d1400cd6edca1a1abf3e5728431458ce73dfc2612e54751a3b5d59f59f181d51f8dfd2703b9e64f16e86619794903f07b553b1b9831a9352ed8  mesa-jflte.tar.gz
+"

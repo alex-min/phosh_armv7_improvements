@@ -1,0 +1,31 @@
+From 2152db3f258c2449e3673f73ff178fbd5dd9b361 Mon Sep 17 00:00:00 2001
+From: alexandre minette <contact@alex-min.fr>
+Date: Tue, 24 Nov 2026 15:06:33 +0100
+Subject: [PATCH] freedreno: avoid oversized buffer staging with the generic
+ blitter
+
+The generic blitter uses full-width buffer views, including GMEM restores. Uploading to buffers larger than the texture limit can corrupt data outside the upload range.
+
+Fall back to CPU uploads for these buffers when no dedicated blitter is available. This fixes missing text and broken rounded corners in GNOME Software on a320.
+
+Generated-by: LLM
+---
+ src/gallium/drivers/freedreno/freedreno_resource.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/src/gallium/drivers/freedreno/freedreno_resource.c b/src/gallium/drivers/freedreno/freedreno_resource.c
+index 2b498f6baf1..865fba13539 100644
+--- a/src/gallium/drivers/freedreno/freedreno_resource.c
++++ b/src/gallium/drivers/freedreno/freedreno_resource.c
+@@ -920,7 +920,10 @@ resource_transfer_map(struct pipe_context *pctx, struct pipe_resource *prsc,
+              * already had rendering flushed for all tiles.  So we can
+              * use a staging buffer to do the upload.
+              */
+-            if (is_renderable(prsc))
++            /* Generic buffer blits use full-width views, including GMEM restores. */
++            if (is_renderable(prsc) &&
++                (ctx->blit || prsc->target != PIPE_BUFFER ||
++                 prsc->width0 <= prsc->screen->caps.max_texture_2d_size))
+                staging_rsc = fd_alloc_staging(ctx, rsc, level, box, usage);
+             if (staging_rsc) {
+                trans->staging_prsc = &staging_rsc->b.b;
