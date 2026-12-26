@@ -12,3 +12,21 @@ recipe is preserved in `../phosh-tour/APKBUILD`.
 Copied from the completed local build without rebuilding or installing during
 export. APK package names, versions and ARMv7/noarch metadata were checked.
 The patch was verified to reproduce the source commit from its recorded base.
+
+## PipeWire 1.7.0_pre20261218-r8
+
+Source HEAD: `7879ae511f5f90131ce780babd9e3995eac0e2d1`.
+Packaging commit: `e3af4d30734f4f5e963d921695bbb6b5949b3fc5` in local pmaports.
+Includes the 13 subpackages of the Phosh image for the Galaxy S4. The debug,
+development, JACK and OpenRC packages are left out. This is a development
+snapshot after 1.6.12, with one patch that stops the greeter from freezing while
+the realtime portal starts. Its exact parent is in `../pipewire/BASE`, and the
+build recipe is preserved in `../pipewire/APKBUILD`.
+
+The packaging commit names the source as `e856ffdf4`, the same commit before its
+message was edited. The source archive was compared with the HEAD above and is
+identical.
+
+Copied from the completed local build without rebuilding or installing during
+export. APK versions, architectures and dependencies were checked. The patch was
+verified to reproduce the source tree from its recorded base.
