@@ -1,0 +1,203 @@
+From e82f9bcf12fafae4697102c0aa206042829fca0f Mon Sep 17 00:00:00 2001
+From: alexandre minette <contact@alex-min.fr>
+Date: Thu, 10 Dec 2026 15:51:59 +0100
+Subject: [PATCH 2/3] output-shield: Allow to show a snapshot
+
+A black shield is very visible when it stays up for seconds. Let it
+show a previous frame instead so lowering it cross fades to the new
+content.
+---
+ src/output-shield.c | 103 +++++++++++++++++++++++++++++++++++++++++++-
+ src/output-shield.h |   4 ++
+ 2 files changed, 106 insertions(+), 1 deletion(-)
+
+diff --git a/src/output-shield.c b/src/output-shield.c
+index 1a9afa3..1d1173a 100644
+--- a/src/output-shield.c
++++ b/src/output-shield.c
+@@ -18,6 +18,10 @@
+ 
+ #include "render-private.h"
+ 
++#include <wlr/render/pass.h>
++#include <wlr/render/wlr_texture.h>
++#include <wlr/types/wlr_buffer.h>
++
+ #define PHOC_ANIM_DURATION_SHIELD_MS 250 /* ms */
+ #define SPINNER_SIZE 32
+ 
+@@ -34,6 +38,8 @@ static GParamSpec *props[PROP_LAST_PROP];
+  *
+  * A shield that covers a whole `PhocOutput`. It can be raised (to cover
+  * the whole screen) and lowered to show the screens content.
++ *
++ * The shield is either black or shows a snapshot of a previous frame.
+  */
+ struct _PhocOutputShield {
+   GObject             parent;
+@@ -43,6 +49,7 @@ struct _PhocOutputShield {
+   PhocOutput         *output;
+   PhocTimedAnimation *animation;
+   PhocPropertyEaser  *easer;
++  struct wlr_buffer  *snapshot;
+ 
+   gulong              render_end_id;
+ };
+@@ -141,17 +148,47 @@ stop_render (PhocOutputShield *self)
+ 
+   if (renderer)
+     g_clear_signal_handler (&self->render_end_id, renderer);
++
++  g_clear_pointer (&self->snapshot, wlr_buffer_unlock);
+ }
+ 
+ 
+ 
++static gboolean
++render_snapshot (PhocOutputShield *self, PhocRenderContext *ctx)
++{
++  struct wlr_texture *texture;
++  float alpha = phoc_color_rect_get_alpha (self->color_rect);
++
++  /* Import on every frame so we don't need to track renderer loss */
++  texture = wlr_texture_from_buffer (self->output->wlr_output->renderer, self->snapshot);
++  if (!texture)
++    return FALSE;
++
++  /* The snapshot is in buffer coordinates so copying it as is leaves the
++   * picture on the panel unchanged whatever the output transform is */
++  wlr_render_pass_add_texture (ctx->render_pass, &(struct wlr_render_texture_options) {
++    .texture = texture,
++    .alpha = &alpha,
++    .clip = ctx->damage,
++    .transform = WL_OUTPUT_TRANSFORM_NORMAL,
++    .filter_mode = WLR_SCALE_FILTER_NEAREST,
++  });
++  wlr_texture_destroy (texture);
++
++  return TRUE;
++}
++
++
+ static void
+ on_render (PhocOutputShield *self, PhocRenderContext *ctx)
+ {
+   if (self->output == NULL || self->output != ctx->output)
+     return;
+ 
+-  phoc_bling_render (PHOC_BLING (self->color_rect), ctx);
++  if (!self->snapshot || !render_snapshot (self, ctx))
++    phoc_bling_render (PHOC_BLING (self->color_rect), ctx);
++
+   if (self->spinner)
+     phoc_bling_render (PHOC_BLING (self->spinner), ctx);
+ }
+@@ -193,6 +230,16 @@ start_render (PhocOutputShield *self, gboolean show_spinner)
+ }
+ 
+ 
++static void
++on_alpha_changed (PhocOutputShield *self)
++{
++  /* The color rect damages its layout box which needn't match the snapshot
++   * when the output layout changed */
++  if (self->snapshot)
++    phoc_output_damage_whole (self->output);
++}
++
++
+ static void
+ on_animation_done (PhocOutputShield *self)
+ {
+@@ -265,6 +312,9 @@ phoc_output_shield_init (PhocOutputShield *self)
+   g_autoptr (PhocTimedAnimation) fade_anim = NULL;
+ 
+   self->color_rect = phoc_color_rect_new (&(PhocBox){}, &(PhocColor){0.0f, 0.0f, 0.0f, 1.0f});
++  g_signal_connect_swapped (self->color_rect, "notify::alpha",
++                            G_CALLBACK (on_alpha_changed),
++                            self);
+ 
+   self->easer = g_object_new (PHOC_TYPE_PROPERTY_EASER,
+                               "target", self->color_rect,
+@@ -309,12 +359,63 @@ phoc_output_shield_raise (PhocOutputShield *self, gboolean show_spinner)
+   g_return_if_fail (PHOC_IS_OUTPUT_SHIELD (self));
+ 
+   phoc_timed_animation_skip (self->animation);
++  phoc_output_shield_drop_snapshot (self);
+ 
+   phoc_color_rect_set_alpha (self->color_rect, 1.0f);
+ 
+   start_render (self, show_spinner);
+ }
+ 
++/**
++ * phoc_output_shield_raise_snapshot:
++ * @self: The shield
++ * @buffer: A buffer in the output's buffer coordinates
++ *
++ * Like [method@OutputShield.raise] but cover the output with @buffer, so that
++ * lowering the shield cross fades from it to the output's content.
++ */
++void
++phoc_output_shield_raise_snapshot (PhocOutputShield *self, struct wlr_buffer *buffer)
++{
++  g_return_if_fail (PHOC_IS_OUTPUT_SHIELD (self));
++  g_return_if_fail (buffer);
++
++  phoc_output_shield_raise (self, FALSE);
++  self->snapshot = wlr_buffer_lock (buffer);
++}
++
++/**
++ * phoc_output_shield_drop_snapshot:
++ * @self: The shield
++ *
++ * Discard the snapshot, if any. A shield that is still visible turns black.
++ */
++void
++phoc_output_shield_drop_snapshot (PhocOutputShield *self)
++{
++  g_return_if_fail (PHOC_IS_OUTPUT_SHIELD (self));
++
++  if (!self->snapshot)
++    return;
++
++  g_clear_pointer (&self->snapshot, wlr_buffer_unlock);
++  phoc_output_damage_whole (self->output);
++}
++
++/**
++ * phoc_output_shield_has_snapshot:
++ * @self: The shield
++ *
++ * Returns: %TRUE if the shield shows a snapshot
++ */
++gboolean
++phoc_output_shield_has_snapshot (PhocOutputShield *self)
++{
++  g_return_val_if_fail (PHOC_IS_OUTPUT_SHIELD (self), FALSE);
++
++  return self->snapshot != NULL;
++}
++
+ /**
+  * phoc_output_shield_lower
+  * @self: The shield
+diff --git a/src/output-shield.h b/src/output-shield.h
+index cc65b61..119580a 100644
+--- a/src/output-shield.h
++++ b/src/output-shield.h
+@@ -21,6 +21,10 @@ G_DECLARE_FINAL_TYPE (PhocOutputShield, phoc_output_shield, PHOC, OUTPUT_SHIELD,
+ PhocOutputShield   *phoc_output_shield_new                       (PhocOutput *output);
+ void                phoc_output_shield_raise                     (PhocOutputShield *self,
+                                                                   gboolean show_spinner);
++void                phoc_output_shield_raise_snapshot            (PhocOutputShield *self,
++                                                                  struct wlr_buffer *buffer);
++void                phoc_output_shield_drop_snapshot             (PhocOutputShield *self);
++gboolean            phoc_output_shield_has_snapshot              (PhocOutputShield *self);
+ void                phoc_output_shield_lower                     (PhocOutputShield *self);
+ void                phoc_output_shield_set_easing                (PhocOutputShield *self,
+                                                                   PhocEasing        easing);
+-- 
+2.43.0
+

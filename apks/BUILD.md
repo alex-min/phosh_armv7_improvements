@@ -44,3 +44,20 @@ recipe is preserved in `../libcamera/APKBUILD`.
 Copied from the completed local build without rebuilding or installing during
 export. APK versions, architectures and dependencies were checked. The patches
 were verified to apply to the recorded base and to match the packaged ones.
+
+## phoc 0.59.0-r5
+
+Source HEAD: `dd07ff6daca5d2123fac59c0098ae8097760b232`.
+Packaging commit: `56bc016a970d99f7108f16c800ad47aede9bbf82` in local pmaports.
+Includes phoc, phoc-lang and phoc-schemas, matching `tools/reinstall-phoc.sh`.
+The package is labeled 0.59.0 but builds the commit in `../phoc/BASE` with three
+patches that cross fade on rotation.
+
+Copied from the completed local build without rebuilding or installing during
+export. The patches were verified to reproduce the source from the recorded base.
+
+## GNOME Software systemd service
+
+`gnome-software-systemd-51.1-r6.apk` comes from the same build as the other GNOME
+Software packages. Without it, installing the bundle on a systemd image removes
+`gnome-software.service`.

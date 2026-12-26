@@ -1,0 +1,468 @@
+From 50e75e8390075ca72f1f2166c72345fcca67a1de Mon Sep 17 00:00:00 2001
+From: alexandre minette <contact@alex-min.fr>
+Date: Sun, 13 Dec 2026 11:14:34 +0100
+Subject: [PATCH] background: Scale wallpapers with cairo
+
+GdkPixbuf scaling is slow on ARM and delays screen rotation. Cairo
+uses NEON: on a Galaxy S4 rotating gets about 0.5s faster.
+
+When shrinking below half size, halve the image first so bilinear
+filtering doesn't skip pixels.
+
+Signed-off-by: alexandre minette <contact@alex-min.fr>
+---
+ src/background-image.c |  28 +++++++----
+ src/background-image.h |   3 +-
+ src/background.c       |  62 +++++++++++------------
+ src/lockscreen-bg.c    |  14 +++---
+ src/util.c             | 108 ++++++++++++++++++++++++++++++++---------
+ src/util.h             |   9 +++-
+ 6 files changed, 150 insertions(+), 74 deletions(-)
+
+diff --git a/src/background-image.c b/src/background-image.c
+index bec2e064..e0c829e0 100644
+--- a/src/background-image.c
++++ b/src/background-image.c
+@@ -31,7 +31,7 @@ struct _PhoshBackgroundImage {
+   GObject            parent;
+ 
+   GFile             *file;
+-  GdkPixbuf         *pixbuf;
++  cairo_surface_t   *surface;
+   GTimer            *load_timer;
+ };
+ 
+@@ -48,6 +48,7 @@ initable_init (GInitable *initable, GCancellable *cancel, GError **error)
+ {
+   PhoshBackgroundImage *self = PHOSH_BACKGROUND_IMAGE (initable);
+   GError *local_error = NULL;
++  cairo_status_t status;
+   g_autoptr (GdkPixbuf) rotated = NULL;
+   g_autoptr (GdkPixbuf) pixbuf = NULL;
+   g_autoptr (GFileInputStream) stream = NULL;
+@@ -68,7 +69,14 @@ initable_init (GInitable *initable, GCancellable *cancel, GError **error)
+   if (rotated != NULL)
+     g_set_object (&pixbuf, rotated);
+ 
+-  self->pixbuf = g_steal_pointer (&pixbuf);
++  /* Convert here as we're in a thread and drawing needs a surface anyway */
++  self->surface = gdk_cairo_surface_create_from_pixbuf (pixbuf, 1, NULL);
++  status = cairo_surface_status (self->surface);
++  if (status != CAIRO_STATUS_SUCCESS) {
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
++                 "Failed to create surface: %s", cairo_status_to_string (status));
++    return FALSE;
++  }
+ 
+   g_timer_stop (self->load_timer);
+   g_debug ("Background load took %.2fs", g_timer_elapsed (self->load_timer, NULL));
+@@ -135,7 +143,7 @@ phosh_background_image_finalize (GObject *object)
+   PhoshBackgroundImage *self = PHOSH_BACKGROUND_IMAGE (object);
+ 
+   g_clear_object (&self->file);
+-  g_clear_object (&self->pixbuf);
++  g_clear_pointer (&self->surface, cairo_surface_destroy);
+   g_clear_pointer (&self->load_timer, g_timer_destroy);
+ 
+   G_OBJECT_CLASS (phosh_background_image_parent_class)->finalize (object);
+@@ -211,19 +219,19 @@ phosh_background_image_new_finish (GAsyncResult *res, GError **error)
+ }
+ 
+ /**
+- * phosh_background_image_get_pixbuf:
++ * phosh_background_image_get_surface:
+  * @self: The background image
+  *
+- * Gets the background image's pixbuf.
++ * Gets the background image as cairo image surface.
+  *
+- * Returns:(transfer none): The pixbuf
++ * Returns:(transfer none): The surface
+  */
+-GdkPixbuf *
+-phosh_background_image_get_pixbuf (PhoshBackgroundImage *self)
++cairo_surface_t *
++phosh_background_image_get_surface (PhoshBackgroundImage *self)
+ {
+-  g_return_val_if_fail (PHOSH_IS_BACKGROUND_IMAGE (self), FALSE);
++  g_return_val_if_fail (PHOSH_IS_BACKGROUND_IMAGE (self), NULL);
+ 
+-  return self->pixbuf;
++  return self->surface;
+ }
+ 
+ /**
+diff --git a/src/background-image.h b/src/background-image.h
+index 791acb7b..077f74b6 100644
+--- a/src/background-image.h
++++ b/src/background-image.h
+@@ -6,6 +6,7 @@
+ 
+ #pragma once
+ 
++#include <cairo.h>
+ #include <gio/gio.h>
+ #include <glib-object.h>
+ #include <gdk-pixbuf/gdk-pixbuf.h>
+@@ -25,7 +26,7 @@ void                      phosh_background_image_new                    (GFile
+                                                                          gpointer              user_data);
+ PhoshBackgroundImage     *phosh_background_image_new_finish             (GAsyncResult          *res,
+                                                                          GError               **error);
+-GdkPixbuf                *phosh_background_image_get_pixbuf             (PhoshBackgroundImage *self);
++cairo_surface_t          *phosh_background_image_get_surface            (PhoshBackgroundImage *self);
+ GFile                    *phosh_background_image_get_file               (PhoshBackgroundImage *self);
+ 
+ 
+diff --git a/src/background.c b/src/background.c
+index dcb9f2e5..acfccc45 100644
+--- a/src/background.c
++++ b/src/background.c
+@@ -32,10 +32,6 @@
+ #include <math.h>
+ #include <string.h>
+ 
+-#define COLOR_TO_PIXEL(color)     ((((int)(color->red   * 255)) << 24) | \
+-                                   (((int)(color->green * 255)) << 16) | \
+-                                   (((int)(color->blue  * 255)) << 8)  | \
+-                                   (((int)(color->alpha * 255))))
+ /**
+  * PhoshBackground:
+  *
+@@ -64,7 +60,7 @@ struct _PhoshBackground
+   /* How the background in rendered */
+   GDesktopBackgroundStyle  style;
+   GdkRGBA                  color;
+-  GdkPixbuf               *pixbuf;
++  cairo_surface_t         *surface;
+   gboolean                 needs_update;
+ 
+   /* The monitor backed by PhoshBackground */
+@@ -122,20 +118,23 @@ phosh_background_get_property (GObject    *object,
+ }
+ 
+ 
+-static GdkPixbuf *
+-pb_scale_to_fit (GdkPixbuf *src, int width, int height, GdkRGBA *color)
++static cairo_surface_t *
++surface_scale_to_fit (cairo_surface_t *src, int width, int height, GdkRGBA *color)
+ {
+   int orig_width, orig_height;
+   int final_width, final_height;
+   int off_x, off_y;
+   double ratio_horiz, ratio_vert, ratio;
+-  GdkPixbuf *bg;
++  cairo_surface_t *bg;
++  cairo_t *cr;
+ 
+-  bg = gdk_pixbuf_new (GDK_COLORSPACE_RGB, FALSE, 8, width, height);
+-  gdk_pixbuf_fill (bg, COLOR_TO_PIXEL(color));
++  bg = cairo_image_surface_create (CAIRO_FORMAT_RGB24, width, height);
++  cr = cairo_create (bg);
++  cairo_set_source_rgb (cr, color->red, color->green, color->blue);
++  cairo_paint (cr);
+ 
+-  orig_width = gdk_pixbuf_get_width (src);
+-  orig_height = gdk_pixbuf_get_height (src);
++  orig_width = cairo_image_surface_get_width (src);
++  orig_height = cairo_image_surface_get_height (src);
+   ratio_horiz = (double) width / orig_width;
+   ratio_vert = (double) height / orig_height;
+ 
+@@ -145,28 +144,24 @@ pb_scale_to_fit (GdkPixbuf *src, int width, int height, GdkRGBA *color)
+ 
+   off_x = (width - final_width) / 2;
+   off_y = (height - final_height) / 2;
+-  gdk_pixbuf_composite (src,
+-                        bg,
+-                        off_x, off_y, /* dest x,y */
+-                        final_width,
+-                        final_height,
+-                        off_x, off_y, /* offset x, y */
+-                        ratio,
+-                        ratio,
+-                        GDK_INTERP_BILINEAR,
+-                        255);
++  cairo_rectangle (cr, off_x, off_y, final_width, final_height);
++  cairo_clip (cr);
++  phosh_utils_cairo_set_scaled_source (cr, src, off_x, off_y, ratio);
++  cairo_paint (cr);
++  cairo_destroy (cr);
++
+   return bg;
+ }
+ 
+ 
+-static GdkPixbuf *
++static cairo_surface_t *
+ image_background (PhoshBackgroundImage    *image,
+                   guint                    width,
+                   guint                    height,
+                   GDesktopBackgroundStyle  style,
+                   GdkRGBA                 *color)
+ {
+-  GdkPixbuf *scaled_bg = NULL;;
++  cairo_surface_t *scaled_bg = NULL;
+ 
+   if (image == NULL) {
+     g_debug ("No image, using 'none' desktop style");
+@@ -178,7 +173,8 @@ image_background (PhoshBackgroundImage    *image,
+     /* Nothing to do */
+     break;
+   case G_DESKTOP_BACKGROUND_STYLE_SCALED:
+-    scaled_bg = pb_scale_to_fit (phosh_background_image_get_pixbuf (image), width, height, color);
++    scaled_bg = surface_scale_to_fit (phosh_background_image_get_surface (image),
++                                      width, height, color);
+     break;
+   case G_DESKTOP_BACKGROUND_STYLE_WALLPAPER:
+   case G_DESKTOP_BACKGROUND_STYLE_CENTERED:
+@@ -188,9 +184,9 @@ image_background (PhoshBackgroundImage    *image,
+     G_GNUC_FALLTHROUGH;
+   case G_DESKTOP_BACKGROUND_STYLE_ZOOM:
+   default:
+-    scaled_bg = phosh_utils_pixbuf_scale_to_min (phosh_background_image_get_pixbuf (image),
+-                                                 width,
+-                                                 height);
++    scaled_bg = phosh_utils_surface_scale_to_min (phosh_background_image_get_surface (image),
++                                                  width,
++                                                  height);
+     break;
+   }
+ 
+@@ -226,11 +222,11 @@ phosh_background_draw (GtkWidget *widget, cairo_t *cr)
+     cairo_paint (cr);
+   }
+ 
+-  if (self->pixbuf) {
++  if (self->surface) {
+     double scale = gtk_widget_get_scale_factor (GTK_WIDGET (self));
+ 
+     cairo_scale (cr, 1.0 / scale, 1.0 / scale);
+-    gdk_cairo_set_source_pixbuf (cr, self->pixbuf, x * scale, y * scale);
++    cairo_set_source_surface (cr, self->surface, x * scale, y * scale);
+ 
+     cairo_paint (cr);
+   }
+@@ -263,8 +259,8 @@ update_image (PhoshBackground *self)
+ 
+   g_debug ("Scaling background %p to %dx%d, scale %d", self, width, height, scale);
+ 
+-  g_clear_object (&self->pixbuf);
+-  self->pixbuf = image_background (self->cached_bg_image, width * scale, height * scale,
++  g_clear_pointer (&self->surface, cairo_surface_destroy);
++  self->surface = image_background (self->cached_bg_image, width * scale, height * scale,
+                                    self->style, &self->color);
+ 
+   self->needs_update = FALSE;
+@@ -345,7 +341,7 @@ phosh_background_finalize (GObject *object)
+ 
+   g_cancellable_cancel (self->cancel_load);
+   g_clear_object (&self->cancel_load);
+-  g_clear_object (&self->pixbuf);
++  g_clear_pointer (&self->surface, cairo_surface_destroy);
+   g_clear_object (&self->cached_bg_image);
+ 
+   G_OBJECT_CLASS (phosh_background_parent_class)->finalize (object);
+diff --git a/src/lockscreen-bg.c b/src/lockscreen-bg.c
+index df2b0375..538078bf 100644
+--- a/src/lockscreen-bg.c
++++ b/src/lockscreen-bg.c
+@@ -30,7 +30,7 @@
+ struct _PhoshLockscreenBg {
+   PhoshLayerSurface     parent;
+ 
+-  GdkPixbuf            *pixbuf;
++  cairo_surface_t      *surface;
+   PhoshBackgroundImage *bg_image;
+ 
+   gboolean              configured;
+@@ -57,10 +57,10 @@ update_image (PhoshLockscreenBg *self)
+ 
+   g_debug ("Scaling lockscreen background %p to %dx%d", self, width, height);
+ 
+-  g_clear_object (&self->pixbuf);
++  g_clear_pointer (&self->surface, cairo_surface_destroy);
+   if (self->bg_image) {
+-    GdkPixbuf *pixbuf = phosh_background_image_get_pixbuf (self->bg_image);
+-    self->pixbuf = phosh_utils_pixbuf_scale_to_min (pixbuf, width * scale, height * scale);
++    cairo_surface_t *image = phosh_background_image_get_surface (self->bg_image);
++    self->surface = phosh_utils_surface_scale_to_min (image, width * scale, height * scale);
+   }
+ 
+   gtk_widget_queue_draw (GTK_WIDGET (self));
+@@ -98,12 +98,12 @@ phosh_lockscreen_bg_draw (GtkWidget *widget, cairo_t *cr)
+   height = gtk_widget_get_allocated_height (GTK_WIDGET (self));
+   gtk_render_background (context, cr, 0, 0, width, height);
+ 
+-  if (self->pixbuf && self->use_background) {
++  if (self->surface && self->use_background) {
+     double scale = gtk_widget_get_scale_factor (GTK_WIDGET (self));
+ 
+     cairo_scale (cr, 1.0 / scale, 1.0 / scale);
+ 
+-    gdk_cairo_set_source_pixbuf (cr, self->pixbuf, 0, 0);
++    cairo_set_source_surface (cr, self->surface, 0, 0);
+     cairo_paint (cr);
+   }
+ 
+@@ -130,7 +130,7 @@ phosh_lockscreen_bg_finalize (GObject *object)
+   PhoshLockscreenBg *self = PHOSH_LOCKSCREEN_BG (object);
+ 
+   g_clear_object (&self->bg_image);
+-  g_clear_object (&self->pixbuf);
++  g_clear_pointer (&self->surface, cairo_surface_destroy);
+ 
+   G_OBJECT_CLASS (phosh_lockscreen_bg_parent_class)->finalize (object);
+ }
+diff --git a/src/util.c b/src/util.c
+index 25386ee6..9d64791f 100644
+--- a/src/util.c
++++ b/src/util.c
+@@ -628,39 +628,103 @@ phosh_util_data_uri_to_pixbuf (const char *uri, GError **error)
+ }
+ 
+ 
+-GdkPixbuf *
+-phosh_utils_pixbuf_scale_to_min (GdkPixbuf *src, int min_width, int min_height)
++static cairo_surface_t *
++surface_halve (cairo_surface_t *src)
++{
++  cairo_surface_t *dest;
++  cairo_t *cr;
++
++  dest = cairo_image_surface_create (cairo_image_surface_get_format (src),
++                                     (cairo_image_surface_get_width (src) + 1) / 2,
++                                     (cairo_image_surface_get_height (src) + 1) / 2);
++  cr = cairo_create (dest);
++  cairo_set_operator (cr, CAIRO_OPERATOR_SOURCE);
++  phosh_utils_cairo_set_scaled_source (cr, src, 0, 0, 0.5);
++  cairo_paint (cr);
++  cairo_destroy (cr);
++
++  return dest;
++}
++
++/**
++ * phosh_utils_cairo_set_scaled_source:
++ * @cr: The cairo context, its transformation matrix gets modified
++ * @surface: An image surface
++ * @x: The position of the surface's left edge
++ * @y: The position of the surface's top edge
++ * @factor: The scaling factor
++ *
++ * Use @surface scaled by @factor as @cr's source.
++ */
++void
++phosh_utils_cairo_set_scaled_source (cairo_t         *cr,
++                                     cairo_surface_t *surface,
++                                     double           x,
++                                     double           y,
++                                     double           factor)
++{
++  g_autoptr (cairo_surface_t) scaled = cairo_surface_reference (surface);
++  cairo_pattern_t *pattern;
++
++  g_return_if_fail (factor > 0);
++
++  /* Bilinear skips pixels below 0.5 and CAIRO_FILTER_GOOD is slow on ARM */
++  while (factor < 0.5) {
++    cairo_surface_t *halved = surface_halve (scaled);
++
++    cairo_surface_destroy (scaled);
++    scaled = halved;
++    factor *= 2;
++  }
++
++  cairo_translate (cr, x, y);
++  cairo_scale (cr, factor, factor);
++  cairo_set_source_surface (cr, scaled, 0, 0);
++
++  pattern = cairo_get_source (cr);
++  cairo_pattern_set_extend (pattern, CAIRO_EXTEND_PAD);
++  cairo_pattern_set_filter (pattern, CAIRO_FILTER_BILINEAR);
++}
++
++/**
++ * phosh_utils_surface_scale_to_min:
++ * @src: An image surface
++ * @min_width: The width of the result
++ * @min_height: The height of the result
++ *
++ * Scales @src to cover @min_width x @min_height keeping its aspect ratio
++ * and crops it to that size.
++ *
++ * Returns: (transfer full): The scaled surface
++ */
++cairo_surface_t *
++phosh_utils_surface_scale_to_min (cairo_surface_t *src, int min_width, int min_height)
+ {
+-  double factor;
+   int src_width, src_height;
+   int new_width, new_height;
+-  GdkPixbuf *dest;
+-
+-  g_return_val_if_fail (GDK_IS_PIXBUF (src), NULL);
++  cairo_surface_t *dest;
++  double factor;
++  cairo_t *cr;
+ 
+-  src_width = gdk_pixbuf_get_width (src);
+-  src_height = gdk_pixbuf_get_height (src);
++  src_width = cairo_image_surface_get_width (src);
++  src_height = cairo_image_surface_get_height (src);
+ 
+   factor = MAX (min_width / (double) src_width, min_height / (double) src_height);
+ 
+   new_width = floor (src_width * factor + 0.5);
+   new_height = floor (src_height * factor + 0.5);
+ 
+-  dest = gdk_pixbuf_new (GDK_COLORSPACE_RGB,
+-                         gdk_pixbuf_get_has_alpha (src),
+-                         8, min_width, min_height);
+-  if (!dest)
+-    return NULL;
++  dest = cairo_image_surface_create (cairo_image_surface_get_format (src),
++                                     min_width, min_height);
++  cr = cairo_create (dest);
++  cairo_set_operator (cr, CAIRO_OPERATOR_SOURCE);
++  phosh_utils_cairo_set_scaled_source (cr, src,
++                                       (min_width - new_width) / 2,
++                                       (min_height - new_height) / 2,
++                                       factor);
++  cairo_paint (cr);
++  cairo_destroy (cr);
+ 
+-  /* crop the result */
+-  gdk_pixbuf_scale (src, dest,
+-                    0, 0,
+-                    min_width, min_height,
+-                    (new_width - min_width) / -2,
+-                    (new_height - min_height) / -2,
+-                    factor,
+-                    factor,
+-                    GDK_INTERP_BILINEAR);
+   return dest;
+ }
+ 
+diff --git a/src/util.h b/src/util.h
+index a4a92dd2..3bc412ae 100644
+--- a/src/util.h
++++ b/src/util.h
+@@ -76,7 +76,14 @@ gboolean         phosh_clear_fd (int *fd, GError **err);
+ const char      *phosh_util_get_icon_by_wifi_strength (guint strength, gboolean is_connecting);
+ gboolean         phosh_util_file_equal (GFile *file1, GFile *file2);
+ GdkPixbuf       *phosh_util_data_uri_to_pixbuf (const char *uri, GError **error);
+-GdkPixbuf *      phosh_utils_pixbuf_scale_to_min (GdkPixbuf *src, int min_width, int min_height);
++void             phosh_utils_cairo_set_scaled_source (cairo_t         *cr,
++                                                      cairo_surface_t *surface,
++                                                      double           x,
++                                                      double           y,
++                                                      double           factor);
++cairo_surface_t *phosh_utils_surface_scale_to_min (cairo_surface_t *src,
++                                                   int              min_width,
++                                                   int              min_height);
+ gboolean         phosh_util_matches_app_info (GAppInfo *info, const char *search);
+ char *           phosh_util_hide_app (GAppInfo *app);
+ gboolean         phosh_util_unhide_app (const char *filename);
+-- 
+2.43.0
+

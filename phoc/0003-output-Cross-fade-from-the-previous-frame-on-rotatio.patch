@@ -1,0 +1,124 @@
+From dd07ff6daca5d2123fac59c0098ae8097760b232 Mon Sep 17 00:00:00 2001
+From: alexandre minette <contact@alex-min.fr>
+Date: Thu, 10 Dec 2026 15:51:59 +0100
+Subject: [PATCH 3/3] output: Cross fade from the previous frame on rotation
+
+On transform changes the output is covered while layer surfaces
+reconfigure, which can take seconds on slow devices. Keep the previous
+frame on screen during that time and fade to the new layout once it's
+ready. Mode and scale changes still use the black shield.
+---
+ src/output.c | 62 ++++++++++++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 60 insertions(+), 2 deletions(-)
+
+diff --git a/src/output.c b/src/output.c
+index d39efbc..b054d4f 100644
+--- a/src/output.c
++++ b/src/output.c
+@@ -51,6 +51,7 @@ static guint signals[N_SIGNALS];
+ 
+ typedef struct _PhocOutputPrivate {
+   PhocOutputShield *shield;
++  struct wlr_buffer *last_buffer; /* The frame on screen, if any */
+ 
+   GSList *frame_callbacks; /* (element-type: PhocOutputFrameCallbackInfo) */
+   gint    frame_callback_next_id;
+@@ -131,7 +132,10 @@ on_transaction_active_changed (PhocOutput            *self,
+     return;
+ 
+   priv->modeset_shield = FALSE;
+-  phoc_output_lower_shield (self, PHOC_EASING_EASE_OUT_QUINT, 150);
++  if (priv->shield && phoc_output_shield_has_snapshot (priv->shield))
++    phoc_output_lower_shield (self, PHOC_EASING_EASE_IN_OUT_CUBIC, 250);
++  else
++    phoc_output_lower_shield (self, PHOC_EASING_EASE_OUT_QUINT, 150);
+ }
+ 
+ 
+@@ -713,6 +717,42 @@ update_output_scale_iterator (PhocOutput         *self,
+ }
+ 
+ 
++static void
++set_last_buffer (PhocOutput *self, struct wlr_buffer *buffer)
++{
++  PhocOutputPrivate *priv = phoc_output_get_instance_private (self);
++
++  if (buffer)
++    wlr_buffer_lock (buffer);
++
++  g_clear_pointer (&priv->last_buffer, wlr_buffer_unlock);
++  priv->last_buffer = buffer;
++}
++
++
++/*
++ * Whether the frame on screen can stay there while clients adjust to
++ * the new output state.
++ */
++static gboolean
++can_snapshot (PhocOutput *self, uint32_t committed)
++{
++  PhocOutputPrivate *priv = phoc_output_get_instance_private (self);
++  uint32_t changed = committed & (WLR_OUTPUT_STATE_ENABLED |
++                                  WLR_OUTPUT_STATE_MODE |
++                                  WLR_OUTPUT_STATE_SCALE |
++                                  WLR_OUTPUT_STATE_TRANSFORM);
++
++  /* Only rotations keep the old frame valid for the panel */
++  if (changed != WLR_OUTPUT_STATE_TRANSFORM)
++    return FALSE;
++
++  return (priv->last_buffer &&
++          priv->last_buffer->width == self->wlr_output->width &&
++          priv->last_buffer->height == self->wlr_output->height);
++}
++
++
+ static void
+ phoc_output_handle_commit (struct wl_listener *listener, void *data)
+ {
+@@ -732,7 +772,14 @@ phoc_output_handle_commit (struct wl_listener *listener, void *data)
+     if (configure_sent &&
+         !priv->modeset_shield &&
+         !phoc_output_shield_is_raised (priv->shield)) {
+-      phoc_output_raise_shield (self, FALSE);
++      if (can_snapshot (self, event->state->committed)) {
++        g_debug ("%s: Keeping previous frame during relayout", self->wlr_output->name);
++        phoc_output_shield_raise_snapshot (priv->shield, priv->last_buffer);
++      } else {
++        g_debug ("%s: Shielding relayout, committed 0x%x",
++                 self->wlr_output->name, event->state->committed);
++        phoc_output_raise_shield (self, FALSE);
++      }
+       priv->modeset_shield = TRUE;
+     }
+     phoc_output_damage_whole (self);
+@@ -752,6 +799,16 @@ phoc_output_handle_commit (struct wl_listener *listener, void *data)
+ 
+   if (event->state->committed & WLR_OUTPUT_STATE_SCALE)
+     phoc_output_for_each_surface (self, update_output_scale_iterator, NULL, FALSE);
++
++  if (event->state->committed & WLR_OUTPUT_STATE_BUFFER)
++    set_last_buffer (self, event->state->buffer);
++
++  /* Don't show old content when the output gets enabled again */
++  if (event->state->committed & WLR_OUTPUT_STATE_ENABLED && !self->wlr_output->enabled) {
++    set_last_buffer (self, NULL);
++    if (priv->shield)
++      phoc_output_shield_drop_snapshot (priv->shield);
++  }
+ }
+ 
+ 
+@@ -1144,6 +1201,7 @@ phoc_output_finalize (GObject *object)
+ 
+   g_clear_object (&priv->cutouts);
+   g_clear_object (&priv->shield);
++  set_last_buffer (self, NULL);
+ 
+   G_OBJECT_CLASS (phoc_output_parent_class)->finalize (object);
+ }
+-- 
+2.43.0
+

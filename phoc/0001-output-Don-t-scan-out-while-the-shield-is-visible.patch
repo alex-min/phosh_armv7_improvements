@@ -1,0 +1,65 @@
+From ad7f5010b08de221920c3f8111c6ba97c93c0211 Mon Sep 17 00:00:00 2001
+From: alexandre minette <contact@alex-min.fr>
+Date: Thu, 10 Dec 2026 15:51:59 +0100
+Subject: [PATCH 1/3] output: Don't scan out while the shield is visible
+
+The shield is drawn from the renderer's render-end signal. Direct
+scanout skips rendering, so a fullscreen view that can be scanned out
+shows through a raised shield.
+---
+ src/output-shield.c | 15 +++++++++++++++
+ src/output-shield.h |  1 +
+ src/output.c        |  4 ++++
+ 3 files changed, 20 insertions(+)
+
+diff --git a/src/output-shield.c b/src/output-shield.c
+index ec24e1b..1a9afa3 100644
+--- a/src/output-shield.c
++++ b/src/output-shield.c
+@@ -366,3 +366,18 @@ phoc_output_shield_is_raised (PhocOutputShield *self)
+ 
+   return G_APPROX_VALUE (phoc_color_rect_get_alpha (self->color_rect), 1.0, FLT_EPSILON);
+ }
++
++/**
++ * phoc_output_shield_is_visible:
++ * @self: The shield
++ *
++ * Check whether the shield is currently drawn on the output. This is also
++ * the case while it is fading out.
++ */
++gboolean
++phoc_output_shield_is_visible (PhocOutputShield *self)
++{
++  g_assert (PHOC_IS_OUTPUT_SHIELD (self));
++
++  return self->render_end_id != 0;
++}
+diff --git a/src/output-shield.h b/src/output-shield.h
+index 499da53..cc65b61 100644
+--- a/src/output-shield.h
++++ b/src/output-shield.h
+@@ -27,4 +27,5 @@ void                phoc_output_shield_set_easing                (PhocOutputShie
+ void                phoc_output_shield_set_duration              (PhocOutputShield *self,
+                                                                   guint             duration);
+ gboolean            phoc_output_shield_is_raised                 (PhocOutputShield *self);
++gboolean            phoc_output_shield_is_visible                (PhocOutputShield *self);
+ G_END_DECLS
+diff --git a/src/output.c b/src/output.c
+index d95d6db..d39efbc 100644
+--- a/src/output.c
++++ b/src/output.c
+@@ -452,6 +452,10 @@ scan_out_fullscreen_view (PhocOutput *self, PhocView *view, struct wlr_output_st
+   if (priv->blings)
+     return false;
+ 
++  /* The shield is only drawn when compositing */
++  if (priv->shield && phoc_output_shield_is_visible (priv->shield))
++    return false;
++
+   if (phoc_output_has_layer (self, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY))
+     return false;
+ 
+-- 
+2.43.0
+
