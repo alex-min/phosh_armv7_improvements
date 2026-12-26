@@ -1,0 +1,59 @@
+From 0e826200666349c3764518c67ba4a26fc33f7c24 Mon Sep 17 00:00:00 2001
+From: alexandre minette <contact@alex-min.fr>
+Date: Fri, 27 Nov 2026 15:59:27 +0100
+Subject: [PATCH 2/3] libcamera: simple: reassert media links when configuring
+ a pipeline
+
+A persistent WirePlumber camera manager can retain link flags after
+another libcamera process has captured a different sensor on the
+same media device. On jflte, front preview works, a diagnostic cam
+process captures the rear camera and exits, and reopening Snapshot
+fails. Inspection shows the kernel still has the rear link enabled
+while WirePlumber's cached graph describes the front route.
+
+Do not skip setupLink ioctls based on cached enabled flags. Disable
+all other mutable links and reassert the requested sink link during
+pipeline setup. Media controller treats requests matching live state
+as no-ops, while real changes still receive normal busy and immutable
+link checks. This restores routing when processes take turns using
+a shared capture node, without changing kernel selection policy.
+
+Signed-off-by: alexandre minette <contact@alex-min.fr>
+---
+ src/libcamera/pipeline/simple/simple.cpp | 13 ++++++-------
+ 1 file changed, 6 insertions(+), 7 deletions(-)
+
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index aeb8351..343438a 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -798,8 +798,8 @@ int SimpleCameraData::setupLinks()
+ 				if (link == sinkLink)
+ 					continue;
+ 
+-				if ((link->flags() & MEDIA_LNK_FL_ENABLED) &&
+-				    !(link->flags() & MEDIA_LNK_FL_IMMUTABLE)) {
++				/* Another camera manager may have changed the live link state. */
++				if (!(link->flags() & MEDIA_LNK_FL_IMMUTABLE)) {
+ 					ret = link->setEnabled(false);
+ 					if (ret < 0)
+ 						return ret;
+@@ -807,11 +807,10 @@ int SimpleCameraData::setupLinks()
+ 			}
+ 		}
+ 
+-		if (!(sinkLink->flags() & MEDIA_LNK_FL_ENABLED)) {
+-			ret = sinkLink->setEnabled(true);
+-			if (ret < 0)
+-				return ret;
+-		}
++		/* Reassert the route even when our cached flags already say enabled. */
++		ret = sinkLink->setEnabled(true);
++		if (ret < 0)
++			return ret;
+ 
+ 		sinkLink = e.sourceLink;
+ 	}
+-- 
+2.43.0
+

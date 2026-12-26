@@ -1,0 +1,89 @@
+From 0f69dfaccc8c963d46393f412ef0d8b4010df488 Mon Sep 17 00:00:00 2001
+From: alexandre minette <contact@alex-min.fr>
+Date: Sat, 28 Nov 2026 20:00:30 +0100
+Subject: [PATCH 3/3] libcamera: pipeline: simple: Prefer processed formats by
+ default
+
+generateConfiguration() uses the first entry of the formats map as the
+default pixel format. The map is ordered by FourCC value, which says
+nothing about how well a format suits the requested role.
+
+Without a converter or software ISP, the processed formats include every
+format that the video node can capture, raw formats among them. A raw
+format then becomes the default for a non-raw role when its FourCC is the
+lowest. On a camera that offers NV12 and 10-bit GRBG Bayer, the
+VideoRecording role defaults to Bayer, which needs further processing
+before it can be displayed or encoded, although applications can use the
+Raw role to ask for raw frames. The rkisp1 pipeline handler, for
+comparison, defaults to NV12 for non-raw roles.
+
+For roles other than Raw, order the raw formats last when picking the
+default. A raw format remains the default when nothing else is offered.
+The list of supported formats and the selection for the Raw role are
+unchanged.
+---
+ src/libcamera/pipeline/simple/simple.cpp | 31 ++++++++++++++++++++----
+ 1 file changed, 26 insertions(+), 5 deletions(-)
+
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 343438a..45382b7 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -268,12 +268,25 @@ static const SimplePipelineInfo supportedDevices[] = {
+ 	{ "sun6i-csi", {}, false },
+ };
+ 
+-bool isRaw(const StreamConfiguration &cfg)
++bool isRaw(const PixelFormat &format)
+ {
+-	return libcamera::PixelFormatInfo::info(cfg.pixelFormat).colourEncoding ==
++	return libcamera::PixelFormatInfo::info(format).colourEncoding ==
+ 	       libcamera::PixelFormatInfo::ColourEncodingRAW;
+ }
+ 
++bool isRaw(const StreamConfiguration &cfg)
++{
++	return isRaw(cfg.pixelFormat);
++}
++
++using FormatEntry = std::map<PixelFormat, std::vector<SizeRange>>::value_type;
++
++/* Order the entries of a formats map with the raw formats last. */
++bool rawLast(const FormatEntry &a, const FormatEntry &b)
++{
++	return !isRaw(a.first) && isRaw(b.first);
++}
++
+ } /* namespace */
+ 
+ class SimpleCameraData : public Camera::Private
+@@ -1517,15 +1530,23 @@ SimplePipelineHandler::generateConfiguration(Camera *camera, std::span<const Str
+ 
+ 	/*
+ 	 * Create the stream configurations. Take the first entry in the formats
+-	 * map as the default, for lack of a better option.
++	 * map as the default, with raw formats ordered last for roles other than
++	 * Raw.
+ 	 *
+ 	 * \todo Implement a better way to pick the default format
+ 	 */
+ 	for (StreamRole role : roles) {
+ 		const auto &formats = (role == StreamRole::Raw ? rawFormats : processedFormats);
++
++		/* min_element() returns the first of equally ranked entries. */
++		auto defaultFormat = formats.begin();
++		if (role != StreamRole::Raw)
++			defaultFormat = std::min_element(formats.begin(),
++							 formats.end(), rawLast);
++
+ 		StreamConfiguration cfg{ StreamFormats{ formats } };
+-		cfg.pixelFormat = formats.begin()->first;
+-		cfg.size = formats.begin()->second[0].max;
++		cfg.pixelFormat = defaultFormat->first;
++		cfg.size = defaultFormat->second[0].max;
+ 
+ 		config->addConfiguration(cfg);
+ 	}
+-- 
+2.43.0
+

@@ -30,3 +30,17 @@ identical.
 Copied from the completed local build without rebuilding or installing during
 export. APK versions, architectures and dependencies were checked. The patch was
 verified to reproduce the source tree from its recorded base.
+
+## libcamera 99990.8.0-r16
+
+Source: upstream 0.8.0 with the three patches in `../libcamera`.
+Packaging commit: `9add6ce161493fbcd43be220616e61727734e421` in local pmaports.
+Includes libcamera and libcamera-ipa, the two subpackages of the Phosh image for
+the Galaxy S4. The patches fix the front camera and switching between cameras on
+the simple pipeline. libcamera-ipa also carries `s5k6b2yx.yaml`, the tuning file
+for the front camera, and the other tuning files from postmarketOS. The build
+recipe is preserved in `../libcamera/APKBUILD`.
+
+Copied from the completed local build without rebuilding or installing during
+export. APK versions, architectures and dependencies were checked. The patches
+were verified to apply to the recorded base and to match the packaged ones.

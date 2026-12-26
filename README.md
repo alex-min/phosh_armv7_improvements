@@ -9,6 +9,7 @@ postmarketOS on a Samsung Galaxy S4 (jflte).
 | [GNOME Software](gnome-software/) | Fix startup and Updates page crashes caused by 64-bit values passed to GObject flags properties | 51.1 |
 | [Mesa](mesa/) | Fix oversized buffer uploads with the freedreno generic blitter (a320 rendering corruption) | Commit recorded in `mesa/BASE` |
 | [Phosh Tour](phosh-tour/) | Cache page images as textures to improve swiping on slower devices | Commit recorded in `phosh-tour/BASE` |
+| [libcamera](libcamera/) | Support YUV sensors, restore camera switching and prefer processed formats on the simple pipeline; add tuning for the S4 front camera | 0.8.0, commit recorded in `libcamera/BASE` |
 | [PipeWire](pipewire/) | Start the realtime portal asynchronously, so the greeter does not freeze | Commit recorded in `pipewire/BASE` |
 
 Each package directory contains numbered patches generated with `git format-patch`
@@ -28,8 +29,8 @@ git am ../phosh_armv7_improvements/gnome-software/*.patch
 ## Binary packages
 
 Mesa 26.1.1-r247, GLib 2.90.1-r6, GNOME Software 51.1-r6,
-Phosh Tour 0.59.0-r6 and PipeWire 1.7.0_pre20261218-r8 APKs are
-available together in `apks/`, with the subpackages handled by their reinstall
+Phosh Tour 0.59.0-r6, PipeWire 1.7.0_pre20261218-r8 and libcamera 99990.8.0-r16
+APKs are available together in `apks/`, with the subpackages handled by their reinstall
 scripts. The bundle includes development, debug and other optional GLib packages.
 See [bundle details](apks/BUILD.md) for the source and packaging information.
 

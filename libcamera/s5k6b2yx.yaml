@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: CC0-1.0
+%YAML 1.1
+---
+version: 1
+algorithms:
+  - BlackLevel:
+      # Covered-lens RAW10 capture on jflte: median 65, means 64.5-64.8.
+      # Use nominal 64/1024, expressed on the tuning API's 16-bit scale.
+      # The uncalibrated estimator fell to 48/1024, lifting the shadows.
+      blackLevel: 4096
+  - Awb:
+  - Adjust:
+  - Agc:
+...
